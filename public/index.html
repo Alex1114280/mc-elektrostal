@@ -1,8 +1,8 @@
 <!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex,nofollow,noarchive"><meta name="referrer" content="no-referrer"><title>3D-тур</title>
 <style>body{display:grid;place-items:center;min-height:100vh;margin:0;background:#152731;color:#f5f4ed;font:18px/1.5 system-ui}main{padding:24px;max-width:28em}small{color:#8edaca;letter-spacing:.15em}</style>
 <style>main{width:min(82vw,25em)}progress{width:100%;accent-color:#8edaca}button{padding:.65em 1em;color:#152731;background:#8edaca;border:0;border-radius:12px;font:inherit;cursor:pointer}#hint{font-size:.85em;color:#c6d6dc}</style>
-<main><small>3D-ТУР</small><p id="status" role="status">Откройте полную ссылку с ключом доступа.</p>
-<progress hidden></progress><p id="hint"></p><button hidden>Повторить</button></main>
+<style>iframe{position:fixed;inset:0;width:100%;height:100%;background:#152731;border:0;opacity:0;pointer-events:none}iframe.ready{opacity:1;pointer-events:auto}#lite{background:none;color:#8edaca;border:1px solid;margin-top:14px}img{width:100%;border-radius:12px}select{font:inherit;width:100%;padding:10px;margin-bottom:12px}</style><main><small>3D-ТУР</small><p id="status" role="status">Откройте полную ссылку с ключом доступа.</p>
+<progress hidden></progress><p id="hint"></p><button hidden>Повторить</button><button id="lite" hidden>Обзор без 3D</button></main>
 <script>
 const statusEl=document.querySelector('#status'),hint=document.querySelector('#hint'),bar=document.querySelector('progress'),button=document.querySelector('button')
 const total=1869087, size=65536, count=Math.ceil(total/size), parts=new Array(count)
@@ -39,11 +39,15 @@ async function load(){
  if(!/^[A-Za-z0-9_-]{43}$/.test(key))return
  button.hidden=true
  hint.textContent=''
- if(!window.crypto?.subtle||!window.DecompressionStream){
+ if(!window.crypto?.subtle){
   statusEl.textContent='Откройте ссылку в обновлённом Chrome, Firefox или Safari.';return
  }
  const raw=Uint8Array.from(atob(key.replace(/-/g,'+').replace(/_/g,'/')+'='),c=>c.charCodeAt(0))
  const k=await crypto.subtle.importKey('raw',raw,'AES-GCM',false,['decrypt'])
+ const lite=document.querySelector('#lite')
+ lite.hidden=false
+ lite.onclick=()=>gallery(k)
+ if(new URLSearchParams(location.search).has('lite')||!window.DecompressionStream)return gallery(k)
  let next=0,failure
  function show(){bar.hidden=false;bar.value=done;statusEl.textContent='Загружаем тур · '+Math.floor(100*done/total)+' %'}
  show()
@@ -68,9 +72,57 @@ async function load(){
  try{plain=await crypto.subtle.decrypt({name:'AES-GCM',iv:data.slice(0,12)},k,data.slice(12))}
  catch{statusEl.textContent='Не удалось открыть тур. Проверьте ссылку целиком, включая часть после #.';bar.hidden=true;return}
  statusEl.textContent='Запускаем 3D-сцену…'
- const html=await new Response(new Blob([plain]).stream().pipeThrough(new DecompressionStream('gzip'))).text()
+ let html=await new Response(new Blob([plain]).stream().pipeThrough(new DecompressionStream('gzip'))).text()
  await new Promise(resolve=>setTimeout(resolve,80))
- document.open();document.write(html);document.close()
+ if(browsing)return
+ if(matchMedia('(pointer:coarse)').matches||innerWidth<800){
+  html=html.replace('canvas:lt("view"),antialias:!0','canvas:lt("view"),antialias:!1')
+    .replace('Math.min(1.6,devicePixelRatio)','Math.min(1,devicePixelRatio)')
+    .replace('i.width=e,i.height=t;let s=i.getContext("2d");n(s,e,t)','i.width=e/2,i.height=t/2;let s=i.getContext("2d");s.scale(.5,.5);n(s,e,t)')
+ }
+ html=html.replace('<script>', '<script>addEventListener("error",()=>parent.failed());document.querySelector("#view").addEventListener("webglcontextlost",()=>parent.failed());')
+ html=html.replace('So.render(Cn,Os)','So.render(Cn,Os),window.shown||(window.shown=true,requestAnimationFrame(()=>requestAnimationFrame(()=>parent.started())))')
+ const f=document.createElement('iframe')
+ f.title='3D-тур'
+ const timer=setTimeout(()=>{hint.textContent='Запуск затянулся. Можно посмотреть помещения без 3D.'},12000)
+ window.failed=()=>{clearTimeout(timer);if(f.isConnected){f.remove();gallery(k)}}
+ window.started=()=>{clearTimeout(timer);if(!f.isConnected)return;f.className='ready';f.contentWindow.focus();document.title=f.contentDocument.title}
+ f.srcdoc=html
+ document.body.appendChild(f)
+}
+let browsing=false
+async function gallery(k){
+ if(browsing)return
+ browsing=true
+ document.querySelector('iframe')?.remove()
+ const main=document.querySelector('main')
+ main.innerHTML='<small>ОБЗОР БЕЗ 3D</small><p>Помещения центра</p><select aria-label="Помещение"></select><img hidden alt=""><p role="status"></p><button>Запустить 3D</button>'
+ const select=main.querySelector('select'),img=main.querySelector('img'),msg=main.querySelector('[role=status]')
+ main.querySelector('button').onclick=()=>location.replace('?mode=3d&t='+Date.now()+location.hash)
+ async function get(name){
+  const res=await fetch('./photos/'+name+'.bin')
+  if(!res.ok)throw Error()
+  const b=new Uint8Array(await res.arrayBuffer())
+  return crypto.subtle.decrypt({name:'AES-GCM',iv:b.slice(0,12)},k,b.slice(12))
+ }
+ try{
+  msg.textContent='Загружаем обзор…'
+  const names=JSON.parse(new TextDecoder().decode(await get('list')))
+  names.forEach((name,i)=>select.add(new Option(name,i)))
+  select.value='4'
+  select.onchange=async()=>{
+   const id=select.value
+   img.hidden=true;msg.textContent='Загружаем вид…'
+   try{
+    const data=await get(id)
+    if(id!==select.value)return
+    URL.revokeObjectURL(img.src)
+    img.src=URL.createObjectURL(new Blob([data],{type:'image/jpeg'}))
+    img.alt=names[id];img.hidden=false;msg.textContent='Выберите помещение в списке. Для прогулки откройте 3D в Chrome или Safari.'
+   }catch{msg.textContent='Не удалось загрузить вид. Проверьте соединение.'}
+  }
+  select.onchange()
+ }catch{select.hidden=true;msg.textContent='Проверьте соединение и полную ссылку с ключом.'}
 }
 function run(){load().catch(()=>{statusEl.textContent='Не удалось запустить тур. Обновите страницу или откройте ссылку в другом браузере.';button.hidden=false;button.onclick=()=>location.reload()})}
 button.onclick=run
