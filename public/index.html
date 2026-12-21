@@ -1,19 +1,78 @@
 <!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex,nofollow,noarchive"><meta name="referrer" content="no-referrer"><title>3D-тур</title>
 <style>body{display:grid;place-items:center;min-height:100vh;margin:0;background:#152731;color:#f5f4ed;font:18px/1.5 system-ui}main{padding:24px;max-width:28em}small{color:#8edaca;letter-spacing:.15em}</style>
-<main><small>3D-ТУР</small><p id="status">Откройте полную ссылку с ключом доступа.</p></main>
+<style>main{width:min(82vw,25em)}progress{width:100%;accent-color:#8edaca}button{padding:.65em 1em;color:#152731;background:#8edaca;border:0;border-radius:12px;font:inherit;cursor:pointer}#hint{font-size:.85em;color:#c6d6dc}</style>
+<main><small>3D-ТУР</small><p id="status" role="status">Откройте полную ссылку с ключом доступа.</p>
+<progress hidden></progress><p id="hint"></p><button hidden>Повторить</button></main>
 <script>
-(async()=>{
- const key=location.hash.slice(1), msg=document.querySelector('#status')
- if(!/^[A-Za-z0-9_-]{43}$/.test(key))return
- msg.textContent='Загружаем тур…'
+const statusEl=document.querySelector('#status'),hint=document.querySelector('#hint'),bar=document.querySelector('progress'),button=document.querySelector('button')
+const total=1869087, size=65536, count=Math.ceil(total/size), parts=new Array(count)
+let done=0
+bar.max=total
+window.addEventListener('hashchange',()=>location.reload())
+async function read(i,start,end,partial){
+ const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),partial?10000:8000)
  try{
+   const res=await fetch('./parts-70fc17472f/'+i+'.bin'+(partial?'?offset='+start:''),{
+     signal:controller.signal,headers:partial?{Range:'bytes='+start+'-'+(end-1)}:{}})
+   if(!res.ok)throw Error('HTTP '+res.status)
+   let bytes=new Uint8Array(await res.arrayBuffer())
+   if(partial&&res.status===200)bytes=bytes.slice(start,end)
+   if(bytes.length!==end-start)throw Error('Неполный ответ')
+   return bytes
+ }finally{clearTimeout(timer)}
+}
+async function part(i){
+ const length=Math.min(size,total-i*size)
+ try{return await read(i,0,length,false)}catch{
+  hint.textContent='Соединение прервалось. Докачиваем небольшими частями…'
+  const out=new Uint8Array(length)
+  for(let n=0;n<length;n+=12288){
+   const end=Math.min(n+12288,length)
+   try{out.set(await read(i,n,end,true),n)}
+   catch{out.set(await read(i,n,end,true),n)}
+  }
+  return out
+ }
+}
+async function load(){
+ const key=location.hash.slice(1)
+ if(!/^[A-Za-z0-9_-]{43}$/.test(key))return
+ button.hidden=true
+ hint.textContent=''
+ if(!window.crypto?.subtle||!window.DecompressionStream){
+  statusEl.textContent='Откройте ссылку в обновлённом Chrome, Firefox или Safari.';return
+ }
  const raw=Uint8Array.from(atob(key.replace(/-/g,'+').replace(/_/g,'/')+'='),c=>c.charCodeAt(0))
  const k=await crypto.subtle.importKey('raw',raw,'AES-GCM',false,['decrypt'])
- const res=await fetch('./tour.bin',{cache:'no-store'})
- if(!res.ok)throw Error()
- const data=new Uint8Array(await res.arrayBuffer())
- const plain=await crypto.subtle.decrypt({name:'AES-GCM',iv:data.slice(0,12)},k,data.slice(12))
- document.open();document.write(new TextDecoder().decode(plain));document.close()
- }catch(e){msg.textContent='Не удалось открыть тур. Проверьте подключение и полную ссылку.'}
-})()
+ let next=0,failure
+ function show(){bar.hidden=false;bar.value=done;statusEl.textContent='Загружаем тур · '+Math.floor(100*done/total)+' %'}
+ show()
+ async function worker(){
+  while(!failure&&next<count){
+   const i=next++
+   if(parts[i])continue
+   try{parts[i]=await part(i);done+=parts[i].length;show()}catch(e){failure=e}
+  }
+ }
+ await Promise.all(Array.from({length:5},worker))
+ if(failure){
+  statusEl.textContent='Загрузка остановилась на '+Math.floor(100*done/total)+' %'
+  hint.textContent='Проверьте интернет и нажмите «Продолжить». Полученные части сохранены в этой вкладке. '+(failure.message.startsWith('HTTP')?failure.message:'')
+  button.hidden=false;button.textContent='Продолжить';return
+ }
+ hint.textContent=''
+ statusEl.textContent='Проверяем ключ…'
+ const data=new Uint8Array(total)
+ parts.forEach((v,i)=>data.set(v,i*size))
+ let plain
+ try{plain=await crypto.subtle.decrypt({name:'AES-GCM',iv:data.slice(0,12)},k,data.slice(12))}
+ catch{statusEl.textContent='Не удалось открыть тур. Проверьте ссылку целиком, включая часть после #.';bar.hidden=true;return}
+ statusEl.textContent='Запускаем 3D-сцену…'
+ const html=await new Response(new Blob([plain]).stream().pipeThrough(new DecompressionStream('gzip'))).text()
+ await new Promise(resolve=>setTimeout(resolve,80))
+ document.open();document.write(html);document.close()
+}
+function run(){load().catch(()=>{statusEl.textContent='Не удалось запустить тур. Обновите страницу или откройте ссылку в другом браузере.';button.hidden=false;button.onclick=()=>location.reload()})}
+button.onclick=run
+run()
 </script></html>
