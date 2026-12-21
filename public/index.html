@@ -1,0 +1,19 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex,nofollow,noarchive"><meta name="referrer" content="no-referrer"><title>3D-тур</title>
+<style>body{display:grid;place-items:center;min-height:100vh;margin:0;background:#152731;color:#f5f4ed;font:18px/1.5 system-ui}main{padding:24px;max-width:28em}small{color:#8edaca;letter-spacing:.15em}</style>
+<main><small>3D-ТУР</small><p id="status">Откройте полную ссылку с ключом доступа.</p></main>
+<script>
+(async()=>{
+ const key=location.hash.slice(1), msg=document.querySelector('#status')
+ if(!/^[A-Za-z0-9_-]{43}$/.test(key))return
+ msg.textContent='Загружаем тур…'
+ try{
+ const raw=Uint8Array.from(atob(key.replace(/-/g,'+').replace(/_/g,'/')+'='),c=>c.charCodeAt(0))
+ const k=await crypto.subtle.importKey('raw',raw,'AES-GCM',false,['decrypt'])
+ const res=await fetch('./tour.bin',{cache:'no-store'})
+ if(!res.ok)throw Error()
+ const data=new Uint8Array(await res.arrayBuffer())
+ const plain=await crypto.subtle.decrypt({name:'AES-GCM',iv:data.slice(0,12)},k,data.slice(12))
+ document.open();document.write(new TextDecoder().decode(plain));document.close()
+ }catch(e){msg.textContent='Не удалось открыть тур. Проверьте подключение и полную ссылку.'}
+})()
+</script></html>
